@@ -57,7 +57,7 @@ car does not have them.
 
 ![Live charts of a simulated drive, with a possible slip marked](images/live.jpg)
 
-**Record live** records RPM, speed and the ratio between them, and marks possible slips. **Mark fault** leaves a mark at that moment. Someone else must handle the computer while you drive.
+**Record live** records RPM, speed and the ratio between them, and marks possible slips. On the Wrangler they are measured inside the gearbox, its input against the rear wheels; on other cars, from RPM and speed, where accelerating out of a turn can look like a slip. **Mark fault** leaves a mark at that moment. Someone else must handle the computer while you drive.
 
 **Tests** guides you through slip, battery and alternator, idle and pedal tests. They command nothing: you
 act and the app measures.

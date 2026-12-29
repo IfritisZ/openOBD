@@ -2,6 +2,13 @@
 
 Versions up to 0.15.0 were published as Jeep Diag.
 
+## [0.18.1] - 2026-12-29
+
+- On the Wrangler, possible slips are now measured inside the gearbox: its input against the rear wheels. Accelerating
+  out of a turn is no longer marked as a slip.
+- It also sees a gear that lets go while coasting, when the revs drop instead of rising. Before, that went unnoticed.
+- The simulated Wrangler moves off like a real one, with the torque converter slipping.
+
 ## [0.18.0] - 2026-12-24
 
 - The app is now also in English: screens, codes, guides, reports and files.

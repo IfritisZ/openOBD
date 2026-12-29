@@ -562,10 +562,12 @@ struct Drive {
     target: u8,
     limp: bool,
     pedal: f64,
+    /// Gearbox input: when moving off, the converter lets the engine turn faster.
+    turbine: f64,
 }
 
 impl Drive {
-    const PARKED: Self = Self { rpm: 0.0, kmh: 0.0, gear: 1, target: 1, limp: false, pedal: 0.0 };
+    const PARKED: Self = Self { rpm: 0.0, kmh: 0.0, gear: 1, target: 1, limp: false, pedal: 0.0, turbine: 0.0 };
 }
 
 const RATIOS: [f64; 5] = [3.59, 2.19, 1.41, 1.00, 0.83];
@@ -603,6 +605,7 @@ impl Drive {
             target: if (FAULT..LIMP).contains(&t) { 4 } else { gear },
             limp,
             pedal: if t > 4.0 && t < 30.0 { 34.0 } else { 0.0 },
+            turbine: moving + flare,
         }
     }
 }
@@ -755,14 +758,14 @@ fn gearbox(speaks: GearboxSpeaks, request: &[u8], drive: &Drive, cleared: bool) 
 }
 
 fn gearbox_block(block: u8, drive: &Drive) -> Option<Vec<u8>> {
-    let turbine = drive.rpm - 40.0;
+    let turbine = drive.turbine;
     let mut data = vec![0u8; if block == 0x30 { 24 } else { 20 }];
     let mut put = |offset: usize, value: f64| {
         data[offset..offset + 2].copy_from_slice(&(value.max(0.0) as u16).to_be_bytes());
     };
     match block {
         0x30 => {
-            put(0, 40.0);
+            put(0, (drive.rpm - turbine).abs());
             put(16, drive.kmh * RPM_PER_KMH);
             data[10] = drive.target << 4 | drive.gear;
             data[11] = 132;

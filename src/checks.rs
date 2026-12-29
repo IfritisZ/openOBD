@@ -1,7 +1,7 @@
 //! Guided tests. They command nothing on the car: the person does something (starts it, presses, drives) and
 //! the app looks at what happened in the recorded data.
 
-use crate::live::{COOLANT, LIMP, PEDAL, RATIO, RPM, SPEED, Sample, VOLTAGE};
+use crate::live::{COOLANT, GEAR, INPUT, LIMP, OUTPUT, PEDAL, RATIO, REAR_LEFT, REAR_RIGHT, REQUESTED, RPM, SPEED, Sample, VOLTAGE};
 use crate::pids::number;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,14 +300,77 @@ fn pedal(samples: &[Sample]) -> Progress {
 pub struct Flare {
     pub seconds: f64,
     pub kmh: f64,
-    /// Revolutions above what that gear called for.
+    /// Revolutions above what that gear called for; negative if they were below.
     pub excess: f64,
+}
+
+/// Slips, from the gearbox's own sensors if it has them and from the engine if not.
+pub fn flares(samples: &[Sample]) -> Vec<Flare> {
+    if has_gearbox_speeds(samples) { gearbox_slips(samples) } else { engine_flares(samples) }
+}
+
+fn has_gearbox_speeds(samples: &[Sample]) -> bool {
+    samples.iter().any(|s| [GEAR, REQUESTED, OUTPUT, INPUT, REAR_LEFT, REAR_RIGHT].iter().all(|c| s.get(*c).is_some()))
+}
+
+/// Compares what goes into the gearbox with what comes out. The engine is left out: the torque converter
+/// slips by design on every touch of the accelerator, for example when coming out of a turn.
+///
+/// The output comes from the rear wheels, which arrive in the same message as the input: the gearbox's own
+/// figure arrives a moment earlier, and when moving off that alone looks like a slip. Averaging both wheels
+/// cancels the turn.
+fn gearbox_slips(samples: &[Sample]) -> Vec<Flare> {
+    /// NAG1, first to fifth.
+    const RATIOS: [f64; 5] = [3.59, 2.19, 1.41, 1.0, 0.83];
+    /// About 12 km/h; slower than that the sensors are not precise.
+    const MIN_OUTPUT: f64 = 250.0;
+    const MARGIN: f64 = 0.08;
+    const MIN_RPM: f64 = 100.0;
+    const AROUND: f64 = 2.0;
+    let gears = |s: &Sample| {
+        let forward = |c| s.get(c).map(|g| g as usize).filter(|g| (1..=RATIOS.len()).contains(g));
+        Some((forward(GEAR)?, forward(REQUESTED)?))
+    };
+    let wheels = |s: &Sample| Some((s.get(REAR_LEFT)? + s.get(REAR_RIGHT)?) / 2.0);
+    // Turns of the output for each turn of the wheels: the axle, and low range if it is engaged.
+    let axle = |i: usize| {
+        let around = &samples[i.saturating_sub(10)..(i + 11).min(samples.len())];
+        let mut ratios: Vec<f64> =
+            around.iter().filter_map(|s| Some(s.get(OUTPUT)? / wheels(s).filter(|w| *w > 40.0)?)).collect();
+        ratios.sort_by(f64::total_cmp);
+        ratios.get(ratios.len() / 2).copied()
+    };
+    let mut found: Vec<Flare> = Vec::new();
+    for i in 2..samples.len().saturating_sub(2) {
+        let s = &samples[i];
+        let (Some(input), Some(output), Some(kmh)) = (s.get(INPUT), wheels(s).zip(axle(i)).map(|(w, a)| w * a), s.get(SPEED)) else { continue };
+        // Two readings to each side: a downshift can skip a gear between one reading and the next.
+        let Some(near) = samples[i - 2..=i + 2].iter().map(gears).collect::<Option<Vec<_>>>() else { continue };
+        if output < MIN_OUTPUT {
+            continue;
+        }
+        let lowest = near.iter().map(|(gear, requested)| *gear.min(requested)).min().unwrap_or(1);
+        let steady = near.iter().all(|g| *g == (lowest, lowest));
+        let called_for = RATIOS[lowest - 1] * output;
+        let excess = input - called_for;
+        // While shifting the revs travel between two gears: only going above both is a slip.
+        if excess.abs() < MIN_RPM.max(called_for * MARGIN) || (excess < 0.0 && !steady) {
+            continue;
+        }
+        let flare = Flare { seconds: s.seconds, kmh, excess };
+        match found.last_mut().filter(|last| s.seconds - last.seconds < AROUND) {
+            Some(last) if last.excess.abs() < excess.abs() => *last = flare,
+            Some(_) => {}
+            None => found.push(flare),
+        }
+    }
+    found
 }
 
 /// In an engaged gear, RPM divided by km/h does not change. If it rises and comes back within a couple of
 /// seconds, at the same speed, something let go. A normal shift does not match, because it moves from one
 /// value to another and stays there.
-pub fn flares(samples: &[Sample]) -> Vec<Flare> {
+fn engine_flares(samples: &[Sample]) -> Vec<Flare> {
     const AROUND: f64 = 2.0;
     const RISE: f64 = 1.12;
     let track: Vec<(f64, f64, f64)> =
@@ -360,7 +423,12 @@ fn slip(samples: &[Sample]) -> Progress {
         .iter()
         .take(6)
         .map(|f| {
-            tf!("{}: at {} km/h, {} RPM too many.", "{}: a {} km/h, {} RPM de más.", clock(f.seconds), number(f.kmh), number(f.excess.round()))
+            let (at, kmh, rpm) = (clock(f.seconds), number(f.kmh), number(f.excess.abs().round()));
+            if f.excess < 0.0 {
+                tf!("{at}: at {kmh} km/h, {rpm} RPM too few.", "{at}: a {kmh} km/h, {rpm} RPM de menos.")
+            } else {
+                tf!("{at}: at {kmh} km/h, {rpm} RPM too many.", "{at}: a {kmh} km/h, {rpm} RPM de más.")
+            }
         })
         .collect();
     if flares.len() > 6 {
@@ -374,7 +442,11 @@ fn slip(samples: &[Sample]) -> Progress {
         findings.push(tf!("You marked {moments} by hand.", "Marcaste {moments} a mano."));
     }
     let verdict = if !flares.is_empty() {
-        findings.push(t!("This is what a slip looks like, but so does a very quick double shift: compare it with what you felt.", "Un patinaje se ve así, pero también un doble cambio muy rápido: compáralo con lo que sentiste.").into());
+        findings.push(if has_gearbox_speeds(samples) {
+            t!("Measured with the gearbox's own sensors: compare it with what you felt.", "Medido con los sensores de la propia caja: compáralo con lo que sentiste.").into()
+        } else {
+            t!("This is what a slip looks like, but so does a very quick double shift: compare it with what you felt.", "Un patinaje se ve así, pero también un doble cambio muy rápido: compáralo con lo que sentiste.").into()
+        });
         let title = match flares.len() {
             1 => t!("1 possible slip", "1 posible patinaje").to_owned(),
             n => tf!("{n} possible slips", "{n} posibles patinajes"),
@@ -443,6 +515,44 @@ mod tests {
         assert!((found[0].seconds - 12.8).abs() < 0.3, "{found:?}");
         assert!((found[0].excess - 900.0).abs() < 40.0, "{found:?}");
         assert_eq!(Check::Slip.evaluate(&drive).verdict.unwrap().title, "1 posible patinaje");
+    }
+
+    /// In 2nd at 28 km/h, with what the gearbox measures at its input.
+    fn in_second(input: impl Fn(f64) -> f64, rpm: impl Fn(f64) -> f64) -> Vec<Sample> {
+        record(30.0, move |t| {
+            vec![(SPEED, 28.0), (RPM, rpm(t)), (GEAR, 2.0), (REQUESTED, 2.0), (OUTPUT, 600.0), (REAR_LEFT, 170.0), (REAR_RIGHT, 205.0), (INPUT, input(t))]
+        })
+    }
+
+    #[test]
+    fn accelerating_out_of_a_turn_is_not_a_slip() {
+        // The converter lets the engine rise 500 RPM, but the gearbox does not let go.
+        let engine = |t: f64| if (12.0..13.5).contains(&t) { 1320.0 + ((t - 12.0) / 1.5 * std::f64::consts::PI).sin() * 500.0 } else { 1320.0 };
+        let drive = in_second(|_| 1314.0, engine);
+        assert_eq!(engine_flares(&drive).len(), 1);
+        assert_eq!(flares(&drive), []);
+    }
+
+    #[test]
+    fn a_gear_that_lets_go_is_a_slip_in_both_directions() {
+        for change in [-220.0, 300.0] {
+            let drive = in_second(|t| if (12.0..13.0).contains(&t) { 1314.0 + change } else { 1314.0 }, |_| 1320.0);
+            let found = flares(&drive);
+            assert_eq!(found.len(), 1);
+            assert!((found[0].excess - change).abs() < 1.0, "{found:?}");
+        }
+    }
+
+    #[test]
+    fn a_shift_seen_by_the_gearbox_is_not_a_slip() {
+        // 2nd to 3rd: the input drops from one ratio to the other in one second.
+        let drive = record(30.0, |t| {
+            let ratio = 2.19 - 0.78 * (t - 12.0).clamp(0.0, 1.0);
+            let gear = if t < 13.0 { 2.0 } else { 3.0 };
+            let requested = if t < 11.5 { 2.0 } else { 3.0 };
+            vec![(SPEED, 40.0), (GEAR, gear), (REQUESTED, requested), (OUTPUT, 860.0), (REAR_LEFT, 268.0), (REAR_RIGHT, 268.0), (INPUT, 860.0 * ratio)]
+        });
+        assert_eq!(flares(&drive), []);
     }
 
     #[test]

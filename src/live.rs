@@ -56,7 +56,12 @@ pub const PEDAL: usize = 3;
 pub const COOLANT: usize = 5;
 pub const VOLTAGE: usize = 8;
 pub const GEAR: usize = 11;
+pub const REQUESTED: usize = 12;
 pub const LIMP: usize = 13;
+pub const OUTPUT: usize = 16;
+pub const INPUT: usize = 19;
+pub const REAR_LEFT: usize = 22;
+pub const REAR_RIGHT: usize = 23;
 
 /// The order of the gearbox bytes comes from the public documentation of the original Mercedes NAG1
 /// (Ultimate-NAG52 project).
@@ -260,6 +265,8 @@ mod tests {
             [column(RPM), column(SPEED), column(RATIO), column(GEAR), column(LIMP)],
             ["rpm", "velocidad", "rpm_por_kmh", "tcm_marcha", "tcm_emergencia"]
         );
+        assert_eq!([column(REQUESTED), column(OUTPUT), column(INPUT)], ["tcm_marcha_pedida", "tcm_salida", "tcm_entrada"]);
+        assert_eq!([column(REAR_LEFT), column(REAR_RIGHT)], ["tcm_rueda_ti", "tcm_rueda_td"]);
         assert_eq!([column(PEDAL), column(COOLANT), column(VOLTAGE)], ["pedal", "refrigerante", "voltaje"]);
     }
 
